@@ -27,6 +27,7 @@ export default function JoinQueue() {
   const [currentError, setCurrentError] = useState('');
 
   const [stats, setStats] = useState(null);
+  const [alternative, setAlternative] = useState(null);
 
   const openServices = services.filter((s) => s.isOpen);
   const service = openServices.find((s) => String(s.id) === serviceId);
@@ -50,12 +51,19 @@ export default function JoinQueue() {
 
   useEffect(() => {
     setStats(null);
+    setAlternative(null);
     if (!selectedId) return;
 
     let cancelled = false;
     apiGet(`/queues/${selectedId}/summary`)
       .then((summary) => {
         if (!cancelled) setStats({ waiting: summary.waiting, waitMinutes: summary.estimatedWaitMinutes });
+      })
+      .catch(() => {});
+    // only a suggestion, so a failure just hides it
+    apiGet(`/queues/${selectedId}/alternative`)
+      .then((data) => {
+        if (!cancelled) setAlternative(data.alternative);
       })
       .catch(() => {});
     return () => {
@@ -157,6 +165,25 @@ export default function JoinQueue() {
           </div>
       
           <div className="qs-pad">
+            {alternative && openServices.some((s) => s.id === alternative.serviceId) && (
+              <div className="qs-suggest" role="status">
+                <p>
+                  <strong>{alternative.name}</strong> has a shorter wait: about {alternative.waitMinutes} min,
+                  {' '}{alternative.minutesSaved} min less.
+                </p>
+                <button
+                  type="button"
+                  className="qs-btn qs-btn-ghost qs-btn-block"
+                  disabled={joining}
+                  onClick={() => {
+                    setServiceId(String(alternative.serviceId));
+                    setError('');
+                  }}
+                >
+                  Switch to {alternative.name}
+                </button>
+              </div>
+            )}
             <button type="submit" className="qs-btn qs-btn-block" disabled={loading || joining || Boolean(loadError) || !service}>
               {joining ? "Joining…" : "Join queue & get my token →"}
             </button>
