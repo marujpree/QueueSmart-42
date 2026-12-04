@@ -2,7 +2,8 @@ const request = require("supertest");
 const app = require("../src/app");
 const { query, resetTestDb } = require("../src/db/db");
 const { parseFilters } = require("../src/modules/reports/reportValidation");
-const { getParticipationReport } = require("../src/modules/reports/reportService");
+const { getParticipationReport, getServiceReport, getStatsReport } = require("../src/modules/reports/reportService");
+const { joinQueue, leaveQueue, serveNext } = require("../src/modules/queues/queueService");
 const { addUser, catchError } = require("./helpers");
 
 beforeEach(async () => {
@@ -25,6 +26,34 @@ const addDatedRows = async () => {
 
 const datesFor = (report, userId) =>
   report.rows.filter((row) => row.userId === userId).map((row) => row.date);
+
+const minuteMs = 60 * 1000;
+
+// seeded served rows get updated_at from the insert
+// pin it to that clock so every seeded wait is exactly its "joined minutes ago"
+const pinSeedServeTimes = async () => {
+  const { rows: [first] } = await query("SELECT join_time FROM queue_entries WHERE id = 101");
+  const seedNow = new Date(new Date(first.join_time).getTime() + 95 * minuteMs).toISOString();
+  await query("UPDATE queue_entries SET updated_at = $1 WHERE status = 'served'", [seedNow]);
+};
+
+// queue ids match service ids in the seed
+const addEntryAt = (id, serviceId, userId, status, joinTime, updatedAt = joinTime) =>
+  query(
+    `INSERT INTO queue_entries (id, queue_id, user_id, position, status, join_time, updated_at)
+     VALUES ($1, $2, $3, 1, $4, $5, $6)`,
+    [id, serviceId, userId, status, joinTime, updatedAt]
+  );
+
+// 2020 entries with known waits
+const addMayEntries = async () => {
+  await addEntryAt(901, 3, 2, "served", "2020-05-01T10:00:00Z", "2020-05-01T10:07:00Z");
+  await addEntryAt(902, 3, 3, "served", "2020-05-02T23:00:00Z", "2020-05-02T23:20:00Z");
+  await addEntryAt(903, 3, 4, "canceled", "2020-05-03T00:00:00Z");
+  await addEntryAt(904, 1, 5, "canceled", "2020-05-02T12:00:00Z");
+};
+
+const counts = (rows) => rows.map((row) => [row.name, row.joined, row.served, row.canceled]);
 
 describe("parseFilters", () => {
   test("no filters gives all nulls", async () => {
@@ -206,6 +235,180 @@ describe("getParticipationReport", () => {
     await query("DELETE FROM services WHERE id = 3");
     const { rows } = await getParticipationReport({});
     expect(rows.find((row) => row.serviceName === "ID Card Services")).toMatchObject({ serviceId: null });
+  });
+});
+
+describe("getServiceReport", () => {
+  test("seed services with queue status and counts, sorted by name", async () => {
+    const report = await getServiceReport({});
+    expect(report.filters).toEqual({ from: null, to: null, serviceId: null });
+    expect(new Date(report.generatedAt).toISOString()).toBe(report.generatedAt);
+    expect(report.rows.map((row) => [row.name, row.queueStatus, row.waitingNow, row.joined, row.served, row.canceled])).toEqual([
+      ["Academic Advising", "open", 1, 3, 2, 0],
+      ["Financial Aid", "open", 2, 5, 3, 0],
+      ["ID Card Services", "open", 0, 2, 2, 0],
+      ["Registrar", "open", 1, 5, 4, 0],
+    ]);
+    expect(report.rows[1]).toEqual({
+      serviceId: 2,
+      name: "Financial Aid",
+      description: "Help with FAFSA, scholarships, grants and checking your aid status.",
+      durationMinutes: 10,
+      priority: "high",
+      queueStatus: "open",
+      waitingNow: 2,
+      joined: 5,
+      served: 3,
+      canceled: 0,
+    });
+  });
+
+  test("works with no filters argument", async () => {
+    expect((await getServiceReport()).rows).toHaveLength(4);
+  });
+
+  test("a new service with no entries sorts by name and shows zeros", async () => {
+    await query("INSERT INTO services (id, name, description, duration_minutes, priority) VALUES (5, 'Abroad Office', 'Study abroad.', 30, 'low')");
+    await query("INSERT INTO queues (id, service_id, status) VALUES (5, 5, 'closed')");
+    const { rows } = await getServiceReport({});
+    expect(rows.map((row) => row.name)).toEqual(["Abroad Office", "Academic Advising", "Financial Aid", "ID Card Services", "Registrar"]);
+    expect(rows[0]).toEqual({
+      serviceId: 5,
+      name: "Abroad Office",
+      description: "Study abroad.",
+      durationMinutes: 30,
+      priority: "low",
+      queueStatus: "closed",
+      waitingNow: 0,
+      joined: 0,
+      served: 0,
+      canceled: 0,
+    });
+  });
+
+  test("the date range changes the counts but not waitingNow", async () => {
+    await addMayEntries();
+    const { rows } = await getServiceReport({ from: "2020-05-01", to: "2020-05-02" });
+    expect(counts(rows)).toEqual([
+      ["Academic Advising", 1, 0, 1],
+      ["Financial Aid", 0, 0, 0],
+      ["ID Card Services", 2, 2, 0],
+      ["Registrar", 0, 0, 0],
+    ]);
+    expect(rows.map((row) => row.waitingNow)).toEqual([1, 2, 0, 1]);
+  });
+
+  test("an entry that joined on the to day counts, the next day does not", async () => {
+    await addMayEntries();
+    const before = await getServiceReport({ from: "2020-05-02", to: "2020-05-02", serviceId: 3 });
+    expect(counts(before.rows)).toEqual([["ID Card Services", 1, 1, 0]]);
+    const after = await getServiceReport({ from: "2020-05-02", to: "2020-05-03", serviceId: 3 });
+    expect(counts(after.rows)).toEqual([["ID Card Services", 2, 1, 1]]);
+  });
+
+  test("serviceId keeps only that service", async () => {
+    await addMayEntries();
+    const report = await getServiceReport({ serviceId: 3 });
+    expect(report.filters).toEqual({ from: null, to: null, serviceId: 3 });
+    expect(counts(report.rows)).toEqual([["ID Card Services", 5, 4, 1]]);
+  });
+
+  test("people who leave count as canceled", async () => {
+    await addUser(7);
+    await joinQueue(7, { serviceId: 3 });
+    await leaveQueue(7);
+    const { rows } = await getServiceReport({ serviceId: 3 });
+    expect(rows[0]).toMatchObject({ waitingNow: 0, joined: 3, served: 2, canceled: 1 });
+  });
+});
+
+describe("getStatsReport", () => {
+  test("seed averages worked out by hand", async () => {
+    await pinSeedServeTimes();
+    const report = await getStatsReport({});
+    expect(report.filters).toEqual({ from: null, to: null, serviceId: null });
+    expect(new Date(report.generatedAt).toISOString()).toBe(report.generatedAt);
+    expect(report.byService).toEqual([
+      // served 95 and 80 minutes after joining
+      { serviceId: 1, name: "Academic Advising", joined: 3, served: 2, canceled: 0, avgWaitMinutes: 87.5 },
+      // 110, 100, 75
+      { serviceId: 2, name: "Financial Aid", joined: 5, served: 3, canceled: 0, avgWaitMinutes: 95 },
+      // 70, 50
+      { serviceId: 3, name: "ID Card Services", joined: 2, served: 2, canceled: 0, avgWaitMinutes: 60 },
+      // 120, 105, 90, 60 = 93.75
+      { serviceId: 4, name: "Registrar", joined: 5, served: 4, canceled: 0, avgWaitMinutes: 93.8 },
+    ]);
+    // 955 minutes over 11 served = 86.82; the average of the averages would be 84.1
+    expect(report.totals).toEqual({ joined: 15, served: 11, canceled: 0, waitingNow: 4, avgWaitMinutes: 86.8 });
+  });
+
+  test("works with no filters argument", async () => {
+    expect((await getStatsReport()).byService).toHaveLength(4);
+  });
+
+  test("inserted entries with known waits give an exact average", async () => {
+    await addMayEntries();
+    const report = await getStatsReport({ from: "2020-05-01", to: "2020-05-02" });
+    expect(report.byService.map((row) => [row.name, row.served, row.avgWaitMinutes])).toEqual([
+      ["Academic Advising", 0, null],
+      ["Financial Aid", 0, null],
+      ["ID Card Services", 2, 13.5],
+      ["Registrar", 0, null],
+    ]);
+    expect(report.totals).toEqual({ joined: 3, served: 2, canceled: 1, waitingNow: 4, avgWaitMinutes: 13.5 });
+  });
+
+  test("serviceId narrows both byService and totals", async () => {
+    await pinSeedServeTimes();
+    await addMayEntries();
+    const report = await getStatsReport({ serviceId: 3 });
+    // 70 + 50 + 7 + 20 = 147 over 4 = 36.75
+    expect(report.byService).toEqual([
+      { serviceId: 3, name: "ID Card Services", joined: 5, served: 4, canceled: 1, avgWaitMinutes: 36.8 },
+    ]);
+    expect(report.totals).toEqual({ joined: 5, served: 4, canceled: 1, waitingNow: 0, avgWaitMinutes: 36.8 });
+  });
+
+  test("a range with nothing in it gives zeros, null averages and the live waitingNow", async () => {
+    const report = await getStatsReport({ from: "2000-01-01", to: "2000-01-31" });
+    expect(report.byService.every((row) => row.joined === 0 && row.avgWaitMinutes === null)).toBe(true);
+    expect(report.totals).toEqual({ joined: 0, served: 0, canceled: 0, waitingNow: 4, avgWaitMinutes: null });
+  });
+
+  test("a real serve through the queue counts toward the average", async () => {
+    await addUser(7);
+    await joinQueue(7, { serviceId: 3 });
+    await serveNext(3);
+    const report = await getStatsReport({ serviceId: 3 });
+    expect(report.byService[0]).toMatchObject({ joined: 3, served: 3 });
+    expect(report.byService[0].avgWaitMinutes).toBeGreaterThan(0);
+  });
+});
+
+describe.each(["/api/reports/services", "/api/reports/stats"])("GET %s", (url) => {
+  test("401 without a user", async () => {
+    await request(app).get(url).expect(401);
+  });
+
+  test("403 for a normal user", async () => {
+    await request(app).get(url).set("x-user-id", "6").expect(403);
+  });
+
+  test("200 for the admin with filters applied", async () => {
+    const res = await request(app).get(`${url}?serviceId=2&from=2000-01-01`).set("x-user-id", "1");
+    expect(res.status).toBe(200);
+    expect(res.body.filters).toEqual({ from: "2000-01-01", to: null, serviceId: 2 });
+    expect(res.body.rows ?? res.body.byService).toHaveLength(1);
+  });
+
+  test("400 for bad filters, with fields", async () => {
+    const res = await request(app).get(`${url}?from=2026-03-02&to=2026-03-01`).set("x-user-id", "1");
+    expect(res.status).toBe(400);
+    expect(Object.keys(res.body.fields)).toEqual(["from"]);
+  });
+
+  test("404 for an unknown service", async () => {
+    await request(app).get(`${url}?serviceId=999`).set("x-user-id", "1").expect(404);
   });
 });
 
