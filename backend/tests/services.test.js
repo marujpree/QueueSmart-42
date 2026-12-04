@@ -12,7 +12,7 @@ beforeEach(async () => {
 test('admin-created service is returned to a separate user and has an empty queue', async () => {
   const created = await admin(request(app).post('/api/services')).send(valid);
   expect(created.status).toBe(201);
-  expect(created.body.service).toEqual({ id: 5, ...valid, isOpen: true });
+  expect(created.body.service).toEqual({ id: 5, ...valid, category: '', isOpen: true });
   const q = await query('SELECT service_id, status FROM queues WHERE service_id = 5');
   expect(q.rows[0]).toEqual({ service_id: 5, status: 'open' });
   const listed = await user(request(app).get('/api/services'));

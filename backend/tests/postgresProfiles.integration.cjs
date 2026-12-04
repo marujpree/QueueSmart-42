@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { PGlite } = require("@electric-sql/pglite");
-const { migrate } = require("../src/db/migrate");
+const { migrate, migrations } = require("../src/db/migrate");
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "queuesmart-profiles-"));
 let db;
@@ -49,7 +49,7 @@ const stopApi = () => new Promise((resolve, reject) => server.close((err) => err
   await query("INSERT INTO user_profiles (user_id, email, full_name) VALUES (1, 'existing@example.com', 'Existing Person')");
   await withTransaction(migrate);
   await withTransaction(migrate);
-  assert.equal((await query("SELECT count(*)::int AS n FROM schema_migrations")).rows[0].n, 1);
+  assert.equal((await query("SELECT count(*)::int AS n FROM schema_migrations")).rows[0].n, migrations().length);
   assert.equal((await query("SELECT full_name FROM user_profiles WHERE user_id = 1")).rows[0].full_name, "Existing Person");
 
   let api = await startApi();

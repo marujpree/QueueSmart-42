@@ -5,7 +5,7 @@ const validateService = (body, existing = null) => {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     throw badRequest('Service details must be an object.');
   }
-  const allowed = ['name', 'description', 'durationMinutes', 'priority', 'isOpen'];
+  const allowed = ['name', 'description', 'durationMinutes', 'priority', 'isOpen', 'category'];
   const fields = {};
   for (const key of Object.keys(body)) {
     if (!allowed.includes(key)) fields[key] = 'Unknown service field.';
@@ -24,9 +24,12 @@ const validateService = (body, existing = null) => {
   if (!['low', 'medium', 'high'].includes(values.priority)) fields.priority = 'Choose low, medium, or high priority.';
   const isOpen = values.isOpen === undefined ? true : values.isOpen;
   if (typeof isOpen !== 'boolean') fields.isOpen = 'Open status must be true or false.';
+  const rawCategory = values.category === undefined ? '' : values.category;
+  const category = typeof rawCategory === 'string' ? rawCategory.trim() : null;
+  if (category === null || category.length > 50) fields.category = 'Category must be 50 characters or less.';
   if (Object.keys(fields).length) throw badRequest('Please fix the highlighted fields.', fields);
   
-  return { name, description, durationMinutes: values.durationMinutes, priority: values.priority, isOpen };
+  return { name, description, durationMinutes: values.durationMinutes, priority: values.priority, isOpen, category };
 };
 
 module.exports = { validateService };
