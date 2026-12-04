@@ -2,6 +2,7 @@ const express = require("express");
 const { requireUser, requireAdmin } = require("../../middleware/currentUser");
 const { getMyEntry, joinQueue, leaveQueue, getQueueSummary } = require("./queueService");
 const { getQueueDetails, serveNext, removeEntry, setPriority, moveEntry } = require("./adminQueueService");
+const { getShorterAlternative } = require("./alternativeService");
 
 const router = express.Router();
 
@@ -20,6 +21,10 @@ router.post("/leave", requireUser, async (req, res) => {
 // public so the join page can show waits before signing in
 router.get("/:serviceId/summary", async (req, res) => {
   res.json(await getQueueSummary(req.params.serviceId));
+});
+
+router.get("/:serviceId/alternative", requireUser, async (req, res) => {
+  res.json({ alternative: await getShorterAlternative(req.params.serviceId) });
 });
 
 router.get("/:serviceId/entries", requireAdmin, async (req, res) => {
