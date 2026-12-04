@@ -1,0 +1,117 @@
+const request = require("supertest");
+const app = require("../src/app");
+const { store, resetStore } = require("../src/data/store");
+const { addUser } = require("./helpers");
+const { estimateWait, typicalDuration } = require("../src/modules/waitTime/waitTimeService");
+const { joinQueue, leaveQueue, getMyEntry, getQueueSummary, getQueueDetails, serveNext } = require("../src/modules/queues/queueService");
+const { updateService } = require("../src/modules/services/service");
+const { query, resetTestDb } = require("../src/db/db");
+
+beforeEach(async () => {
+  resetStore();
+  await resetTestDb();
+  store.queues[3] = [];
+  for (const id of [7, 8, 9]) await addUser(id);
+});
+
+test("15 minutes per person gives 0, 15, 30 and 45 minute waits", () => {
+  expect([1, 2, 3, 4].map(position => estimateWait(position, 15))).toEqual([0, 15, 30, 45]);
+});
+
+test("invalid inputs cannot produce negative or invalid estimates", () => {
+  for (const position of [0, -1, 1.5, NaN, Infinity, "2"]) {
+    expect(() => estimateWait(position, 15)).toThrow(RangeError);
+  }
+  for (const duration of [0, -1, 1.5, 481, NaN, Infinity, "15"]) {
+    expect(() => estimateWait(2, duration)).toThrow(RangeError);
+  }
+});
+
+test("joining, leaving and finishing a visit recalculate the real queue", async () => {
+  await joinQueue(7, { serviceId: 3 });
+  await joinQueue(8, { serviceId: 3 });
+  expect((await joinQueue(9, { serviceId: 3 })).waitMinutes).toBe(10);
+  await leaveQueue(7);
+  expect(await getMyEntry(9)).toMatchObject({ position: 2, waitMinutes: 5 });
+  const result = await serveNext(3);
+  expect(result.servedEntry).toMatchObject({ userId: 8, status: "served" });
+  expect(await getMyEntry(8)).toBeNull();
+  expect(await getMyEntry(9)).toMatchObject({ position: 1, waitMinutes: 0 });
+  expect((await query("SELECT 1 FROM queue_history WHERE user_id = 8 AND outcome = 'Served'")).rowCount).toBe(1);
+  expect((await query("SELECT 1 FROM notifications WHERE user_id = 8 AND title = 'You''ve been served'")).rowCount).toBe(1);
+});
+
+test("editing the duration applies to existing entries on the next read", async () => {
+  await joinQueue(7, { serviceId: 3 });
+  await joinQueue(8, { serviceId: 3 });
+  await updateService(3, { durationMinutes: 12 });
+  expect((await getMyEntry(8)).waitMinutes).toBe(12);
+  expect((await getQueueSummary(3)).estimatedWaitMinutes).toBe(24);
+});
+
+test("priority changes who is ahead, so it also changes the estimate", async () => {
+  await joinQueue(7, { serviceId: 3 });
+  await joinQueue(8, { serviceId: 3, priority: "high" });
+  expect(await getMyEntry(7)).toMatchObject({ position: 2, waitMinutes: 5 });
+  expect((await serveNext(3)).servedEntry.userId).toBe(8);
+});
+
+test("admin routes reject anonymous and ordinary users", async () => {
+  for (const userId of [null, 7]) {
+    const get = request(app).get("/api/queues/3/entries");
+    const post = request(app).post("/api/queues/3/serve-next");
+    if (userId) { get.set("x-user-id", String(userId)); post.set("x-user-id", String(userId)); }
+    expect((await get).status).toBe(userId ? 403 : 401);
+    expect((await post).status).toBe(userId ? 403 : 401);
+  }
+});
+
+test("admin can read server estimates and advance the queue through the API", async () => {
+  await joinQueue(7, { serviceId: 3 });
+  await joinQueue(8, { serviceId: 3 });
+  const list = await request(app).get("/api/queues/3/entries").set("x-user-id", "1");
+  expect(list.status).toBe(200);
+  expect(list.body.entries.map(e => e.waitMinutes)).toEqual([0, 5]);
+  const served = await request(app).post("/api/queues/3/serve-next").set("x-user-id", "1");
+  expect(served.status).toBe(200);
+  expect(served.body.entries[0]).toMatchObject({ position: 1, waitMinutes: 0 });
+  await request(app).post("/api/queues/3/serve-next").set("x-user-id", "1").expect(200);
+  await request(app).post("/api/queues/3/serve-next").set("x-user-id", "1").expect(409);
+  await request(app).post("/api/queues/999/serve-next").set("x-user-id", "1").expect(404);
+});
+
+test("history needs three busy intervals and ignores idle gaps and impractical durations", () => {
+  const row = (joined, served) => ({ join_time: new Date(joined * 60000), updated_at: new Date(served * 60000) });
+  const history = [
+    row(0, 5), row(0, 11), row(0, 20),   // 6 and 9 minute intervals
+    row(75, 80),                          // joined after the previous service
+    row(76, 80.5), row(76, 570),          // under 1 minute, over 480 minutes
+  ];
+  expect(typicalDuration(history.slice().reverse(), 15)).toBe(15);
+  history.push(row(560, 577));            // valid intervals now 6, 7, 9
+  expect(typicalDuration(history.slice().reverse(), 15)).toBe(7);
+  history.push(row(570, 678));            // median of 6, 7, 9, 101
+  expect(typicalDuration(history.reverse(), 15)).toBe(8);
+});
+
+test("persisted service history drives join, status, summary, admin list and notification", async () => {
+  const insertVisit = (queueId, status, minute) => query(
+    `INSERT INTO queue_entries (queue_id, user_id, position, status, join_time, updated_at)
+     VALUES ($1, 7, 1, $2, $3, $4)`,
+    [queueId, status, new Date(0), new Date(minute * 60000)]
+  );
+  for (const minute of [0, 6, 13, 21]) await insertVisit(3, "served", minute);
+  await insertVisit(3, "canceled", 15);
+  await insertVisit(2, "served", 17);
+
+  expect((await joinQueue(7, { serviceId: 3 })).waitMinutes).toBe(0);
+  expect((await joinQueue(8, { serviceId: 3 })).waitMinutes).toBe(7);
+  expect((await getMyEntry(8)).waitMinutes).toBe(7);
+  expect((await getQueueSummary(3)).estimatedWaitMinutes).toBe(14);
+  const admin = await getQueueDetails(3);
+  expect(admin.estimatedWaitMinutes).toBe(14);
+  expect(admin.entries.map(e => e.waitMinutes)).toEqual([0, 7]);
+  const { rows } = await query("SELECT message FROM notifications WHERE user_id = 8 AND title = 'You joined the queue'");
+  expect(rows[0].message).toContain("about 7 min wait");
+  expect((await getQueueSummary(2)).estimatedWaitMinutes).toBe(20);
+});
