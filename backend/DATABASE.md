@@ -32,3 +32,13 @@ const listServices = async () => {
 ## Tests
 
 Make your tests async and call `await resetTestDb()` in `beforeEach` so every test starts with fresh data. Look at `tests/db.test.js` for examples.
+
+## Reports
+
+Admin only. The routes read from `queue_history`, `queue_entries`, `services` and `queues`.
+
+- `GET /api/reports/participation` lists each user's queue history.
+- `GET /api/reports/services` lists each service with its queue status and counts.
+- `GET /api/reports/stats` gives the number joined, served and canceled and the average wait per service, plus totals.
+
+All three take optional `from`, `to` (`YYYY-MM-DD`) and `serviceId` filters. Add `.csv` to any of them, like `/api/reports/stats.csv`, to download it as a spreadsheet.
