@@ -28,6 +28,7 @@ export default function JoinQueue() {
 
   const [stats, setStats] = useState(null);
   const [alternative, setAlternative] = useState(null);
+  const [reason, setReason] = useState('other');
 
   const openServices = services.filter((s) => s.isOpen);
   const service = openServices.find((s) => String(s.id) === serviceId);
@@ -81,7 +82,7 @@ export default function JoinQueue() {
     setJoining(true);
     setError('');
     try {
-      await apiPost('/queues/join', { serviceId: service.id });
+      await apiPost('/queues/join', { serviceId: service.id, reason });
       navigate('/status');
     } catch (err) {
       const fieldText = err.fields ? Object.values(err.fields).join(' ') : '';
@@ -151,6 +152,20 @@ export default function JoinQueue() {
             {error && <p className="qs-error" role="alert">{error}</p>}
       
             {service && <p className="qs-desc">{service.description}</p>}
+
+            <label className="qs-label qs-label-gap" htmlFor="reason">Reason for visit</label>
+            <select
+              id="reason"
+              className="qs-select"
+              value={reason}
+              disabled={joining}
+              onChange={(e) => setReason(e.target.value)}
+            >
+              <option value="other">Something else</option>
+              <option value="deadline_today">I have a deadline today</option>
+              <option value="accessibility">Accessibility need</option>
+              <option value="general_question">General question</option>
+            </select>
           </div>
       
           <div className="qs-stats">

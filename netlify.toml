@@ -1,0 +1,17 @@
+# The deployable site is the Vite + React app in frontend/.
+[build]
+  base = "frontend"
+  # Install dependencies first: the build environment may not pre-install them,
+  # and vite is a devDependency.
+  command = "npm ci --include=dev && npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "24"
+
+# The app uses client-side routing (React Router BrowserRouter), so serve
+# index.html for any path that isn't a real file.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

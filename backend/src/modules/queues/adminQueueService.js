@@ -3,16 +3,26 @@ const { badRequest, notFound, conflict } = require("../../utils/httpError");
 const { getService } = require("../services/service");
 const { addHistory } = require("../history/historyService");
 const { notifyServed, notifyAlmostReady, notifyRemoved } = require("../notifications/notificationService");
-const { priorities, getQueue, describeEntry, getQueueSummary, entrySelect, toEntry, toId, findQueue } = require("./queueService");
+const { suggestPriority } = require("./priorityRules");
+const { priorities, describeEntry, getQueueSummary, entrySelect, toEntry, toId, findQueue } = require("./queueService");
 
 const priorityRank = { high: 0, medium: 1, low: 2 };
 
 const getQueueDetails = async (serviceId) => {
   const service = await getService(serviceId);
-  const entries = await getQueue(service.id);
+  const { rows } = await db.query(
+    `${entrySelect} WHERE q.service_id = $1 AND e.status = 'waiting' ORDER BY e.position, e.id`,
+    [service.id]
+  );
+  // the reason is only added here, so only admins see it
+  const describeForAdmin = async (row) => ({
+    ...(await describeEntry(toEntry(row))),
+    reason: row.reason || null,
+    suggestedPriority: suggestPriority(row.reason),
+  });
   return {
     ...(await getQueueSummary(service.id)),
-    entries: await Promise.all(entries.map(describeEntry)),
+    entries: await Promise.all(rows.map(describeForAdmin)),
   };
 };
 

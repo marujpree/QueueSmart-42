@@ -11,7 +11,9 @@ router.get("/me", requireUser, async (req, res) => {
 });
 
 router.post("/join", requireUser, async (req, res) => {
-  res.status(201).json(await joinQueue(req.user.id, req.body));
+  // users give a reason, only admins set priority
+  const { serviceId, reason } = req.body || {};
+  res.status(201).json(await joinQueue(req.user.id, { serviceId, reason }));
 });
 
 router.post("/leave", requireUser, async (req, res) => {

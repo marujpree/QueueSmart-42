@@ -15,6 +15,8 @@ const services = [
   { name: "Tech Help - Library", description: "Wi-Fi, password and laptop help at the library.", durationMinutes: 10, category: "Tech Help", waiting: 1 },
 ];
 
+const visitReasons = ["deadline_today", "general_question", "accessibility"];
+
 const names = ["Maria Lopez", "James Carter", "Priya Patel", "Omar Haddad", "Emily Chen", "Noah Brooks", "Sofia Ramirez"];
 
 // served visits over the past week, at different hours
@@ -68,8 +70,9 @@ const addDemoData = async () => {
       added.push(service.name);
     }
     // top up the line; someone already waiting anywhere is left where they are
-    for (const userId of userIds.slice(nextUser, nextUser + waiting)) {
-      if (!(await getMyEntry(userId))) await joinQueue(userId, { serviceId: service.id });
+    for (const [index, userId] of userIds.slice(nextUser, nextUser + waiting).entries()) {
+      const reason = visitReasons[index % visitReasons.length];
+      if (!(await getMyEntry(userId))) await joinQueue(userId, { serviceId: service.id, reason });
     }
     nextUser += waiting;
   }
