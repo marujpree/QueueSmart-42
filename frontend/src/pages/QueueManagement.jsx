@@ -1,13 +1,20 @@
 import { useState, useEffect } from 'react';
 import AdminShell from '../components/AdminShell';
 import { useServices } from '../context/ServiceContext';
-import { apiGet, apiPost, apiDelete } from '../api';
+import { apiGet, apiPost, apiPatch, apiDelete } from '../api';
 
 // Queue Management
 // A2 requirements for this screen:
 //  - View queue for a selected service
 //  - Reorder or remove users (UI only)
 //  - Serve next user (UI simulation)
+
+const reasonLabels = {
+  deadline_today: 'Deadline today',
+  accessibility: 'Accessibility need',
+  general_question: 'General question',
+  other: 'Something else',
+};
 
 const empty = { entries: [], waiting: 0, estimatedWaitMinutes: 0 };
 
@@ -39,6 +46,8 @@ export default function QueueManagement() {
 
   const serveNext = () => run(() => apiPost(`/queues/${selectedId}/serve-next`));
   const removePerson = (entryId) => run (() => apiDelete(`/queues/${selectedId}/entries/${entryId}`));
+  const approve = (entryId, priority) =>
+    run(() => apiPatch(`/queues/${selectedId}/entries/${entryId}`, { priority }));
   const move = (entryId, direction) =>
     run(() => apiPost(`/queues/${selectedId}/entries/${entryId}/move`, { direction }));
 
@@ -93,7 +102,20 @@ export default function QueueManagement() {
                         <td><strong className="qs-admin-name">{row.entry.name}</strong></td>
                         <td>{row.entry.email}</td>
                         <td>{new Date(row.entry.joinedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</td>
-                        <td><span className="qs-pill">{row.entry.priority}</span></td>
+                        <td>
+                          <span className="qs-pill">{row.entry.priority}</span>
+                          {row.reason && <div className="qs-suggestion-note">{reasonLabels[row.reason]}</div>}
+                          {row.suggestedPriority && row.suggestedPriority !== row.entry.priority && (
+                            <button
+                              type="button"
+                              className="qs-btn qs-btn-small qs-btn-ghost qs-suggestion-note"
+                              onClick={() => approve(row.entry.id, row.suggestedPriority)}
+                              aria-label={`Approve ${row.suggestedPriority} priority for ${row.entry.name}`}
+                            >
+                              Approve {row.suggestedPriority}
+                            </button>
+                          )}
+                        </td>
                         <td><span className={`qs-pill${row.status === 'almost ready' ? ' ok' : ''}`}>{row.status}</span></td>
                         <td>
                           <div className="qs-admin-actions">

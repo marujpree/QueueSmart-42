@@ -3,6 +3,7 @@ const { badRequest, notFound, conflict } = require("../../utils/httpError");
 const { estimateWait } = require("../waitTime/waitTimeService");
 const { addHistory } = require("../history/historyService");
 const { notifyJoined } = require("../notifications/notificationService");
+const { reasons } = require("./priorityRules");
 
 const priorities = ["low", "medium", "high"];
 const sameOrHigher = { high: ["high"], medium: ["high", "medium"], low: ["high", "medium", "low"] };
@@ -11,7 +12,7 @@ const getStatus = (position) => (position <= 2 ? "almost ready" : "waiting");
 
 const entrySelect = `
   SELECT e.id, e.queue_id, e.user_id, p.full_name, p.email, q.service_id, s.name AS service_name,
-    s.duration_minutes, e.priority, e.status, e.join_time, e.position
+    s.duration_minutes, e.priority, e.reason, e.status, e.join_time, e.position
   FROM queue_entries e
   JOIN queues q ON q.id = e.queue_id
   JOIN services s ON s.id = q.service_id
@@ -91,7 +92,7 @@ const isPositiveInteger = (value) =>
   (typeof value === "number" && Number.isSafeInteger(value) && value > 0) ||
   (typeof value === "string" && /^[1-9]\d*$/.test(value));
 
-const joinQueue = async (userId, { serviceId, priority } = {}) => {
+const joinQueue = async (userId, { serviceId, priority, reason } = {}) => {
   const fields = {};
 
   if (serviceId === undefined || serviceId === null || serviceId === "") {
@@ -103,6 +104,11 @@ const joinQueue = async (userId, { serviceId, priority } = {}) => {
   const chosenPriority = priority === undefined || priority === null ? "medium" : priority;
   if (!priorities.includes(chosenPriority)) {
     fields.priority = "Priority must be \"low\", \"medium\" or \"high\".";
+  }
+
+  const chosenReason = reason ?? "";
+  if (chosenReason !== "" && !reasons.includes(chosenReason)) {
+    fields.reason = "Pick a reason from the list.";
   }
 
   if (Object.keys(fields).length > 0) {
@@ -133,8 +139,8 @@ const joinQueue = async (userId, { serviceId, priority } = {}) => {
         [queue.id, position]
       );
       const { rows: [{ id }] } = await run(
-        "INSERT INTO queue_entries (queue_id, user_id, position, priority) VALUES ($1, $2, $3, $4) RETURNING id",
-        [queue.id, userId, position, chosenPriority]
+        "INSERT INTO queue_entries (queue_id, user_id, position, priority, reason) VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        [queue.id, userId, position, chosenPriority, chosenReason]
       );
       return (await run(`${entrySelect} WHERE e.id = $1`, [id])).rows[0];
     });

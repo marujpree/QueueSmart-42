@@ -2,6 +2,7 @@ const express = require("express");
 const { requireUser, requireAdmin } = require("../../middleware/currentUser");
 const { getMyEntry, joinQueue, leaveQueue, getQueueSummary } = require("./queueService");
 const { getQueueDetails, serveNext, removeEntry, setPriority, moveEntry } = require("./adminQueueService");
+const { getShorterAlternative } = require("./alternativeService");
 
 const router = express.Router();
 
@@ -10,7 +11,9 @@ router.get("/me", requireUser, async (req, res) => {
 });
 
 router.post("/join", requireUser, async (req, res) => {
-  res.status(201).json(await joinQueue(req.user.id, req.body));
+  // users give a reason, only admins set priority
+  const { serviceId, reason } = req.body || {};
+  res.status(201).json(await joinQueue(req.user.id, { serviceId, reason }));
 });
 
 router.post("/leave", requireUser, async (req, res) => {
@@ -20,6 +23,10 @@ router.post("/leave", requireUser, async (req, res) => {
 // public so the join page can show waits before signing in
 router.get("/:serviceId/summary", async (req, res) => {
   res.json(await getQueueSummary(req.params.serviceId));
+});
+
+router.get("/:serviceId/alternative", requireUser, async (req, res) => {
+  res.json({ alternative: await getShorterAlternative(req.params.serviceId) });
 });
 
 router.get("/:serviceId/entries", requireAdmin, async (req, res) => {
