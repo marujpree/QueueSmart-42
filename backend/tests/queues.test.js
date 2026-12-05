@@ -417,9 +417,9 @@ describe("queue routes", () => {
   });
 
   test("join with a bad body returns 400 with fields", async () => {
-    const res = await as(7, request(app).post("/api/queues/join")).send({ serviceId: "abc", priority: "urgent" });
+    const res = await as(7, request(app).post("/api/queues/join")).send({ serviceId: "abc", reason: "bored" });
     expect(res.status).toBe(400);
-    expect(Object.keys(res.body.fields).sort()).toEqual(["priority", "serviceId"]);
+    expect(Object.keys(res.body.fields).sort()).toEqual(["reason", "serviceId"]);
   });
 
   test("join with no body returns 400", async () => {

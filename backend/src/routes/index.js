@@ -19,4 +19,6 @@ router.use("/queues", require("../modules/queues/queueRoutes"));
 
 router.use("/history", require("../modules/history/historyRoutes"));
 
+router.use("/reports", require("../modules/reports/reportRoutes"));
+
 module.exports = router;

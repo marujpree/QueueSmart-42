@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 
 // limits
 const nameMax = 100;
+const categoryMax = 50;
 const descriptionMax = 500;
 const durationMin = 1;
 const durationMax = 480;
@@ -67,6 +68,7 @@ export default function ServiceForm({ service, existingServices, onSave, onCance
     description: isEditing ? service.description : "",
     durationMinutes: isEditing ? String(service.durationMinutes) : "",
     priority: isEditing ? service.priority : "medium",
+    category: isEditing ? service.category || "" : "",
   });
 
   const [saving, setSaving] = useState(false);
@@ -127,6 +129,7 @@ export default function ServiceForm({ service, existingServices, onSave, onCance
         description: values.description.trim(),
         durationMinutes: Number(values.durationMinutes),
         priority: values.priority,
+        category: values.category.trim(),
       });
     } catch (err) {
       setSaveError(err.message);
@@ -253,6 +256,32 @@ export default function ServiceForm({ service, existingServices, onSave, onCance
         <p id="svc-priority-error" className="svc-error">{priorityError}</p>
       </div>
       
+      {/* services sharing a category are suggested as alternatives */}
+      <div className="svc-field">
+        <label htmlFor="svc-category">Category (optional)</label>
+        <input
+          id="svc-category"
+          name="category"
+          type="text"
+          list="svc-category-options"
+          disabled={saving}
+          value={values.category}
+          onChange={handleChange}
+          maxLength={categoryMax}
+          aria-invalid={serverErrors.category ? "true" : "false"}
+          aria-describedby="svc-category-help svc-category-error"
+        />
+        <datalist id="svc-category-options">
+          {[...new Set(existingServices.map((s) => s.category).filter(Boolean))].map((c) => (
+            <option key={c} value={c} />
+          ))}
+        </datalist>
+        <div id="svc-category-help" className="svc-counter">
+          Services in the same category can be suggested instead of each other.
+        </div>
+        <p id="svc-category-error" className="svc-error">{serverErrors.category}</p>
+      </div>
+
       {saveError && <p className="svc-error" role="alert">{saveError}</p>}
       <div className="svc-form-actions">
         {onDelete && (

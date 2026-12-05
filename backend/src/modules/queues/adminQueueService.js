@@ -3,16 +3,27 @@ const { badRequest, notFound, conflict } = require("../../utils/httpError");
 const { getService } = require("../services/service");
 const { addHistory } = require("../history/historyService");
 const { notifyServed, notifyAlmostReady, notifyRemoved } = require("../notifications/notificationService");
-const { priorities, getQueue, describeEntry, getQueueSummary, entrySelect, toEntry, toId, findQueue } = require("./queueService");
+const { priorities, describeWithDuration, entrySelect, toEntry, toId, findQueue } = require("./queueService");
+
+const { estimateWait, getTypicalDuration } = require("../waitTime/waitTimeService");
+
+const { suggestPriority } = require("./priorityRules");
 
 const priorityRank = { high: 0, medium: 1, low: 2 };
 
 const getQueueDetails = async (serviceId) => {
-  const service = await getService(serviceId);
-  const entries = await getQueue(service.id);
+  const queue = await findQueue(db.query, serviceId);
+  const rows = await waitingLine(db.query, queue.id);
+  const minutes = await getTypicalDuration(db.query, queue.id, queue.duration_minutes);
   return {
-    ...(await getQueueSummary(service.id)),
-    entries: await Promise.all(entries.map(describeEntry)),
+    serviceId: queue.service_id,
+    waiting: rows.length,
+    estimatedWaitMinutes: estimateWait(rows.length + 1, minutes),
+    entries: rows.map(row => ({
+      ...describeWithDuration(toEntry(row), queue.name, minutes),
+      reason: row.reason || null,
+      suggestedPriority: suggestPriority(row.reason),
+    })),
   };
 };
 

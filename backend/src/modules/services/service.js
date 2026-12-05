@@ -3,7 +3,7 @@ const { notFound, conflict } = require('../../utils/httpError');
 const { validateService } = require('./validation');
 
 const SELECT_SERVICE = `
-  SELECT s.id, s.name, s.description, s.duration_minutes, s.priority,
+  SELECT s.id, s.name, s.description, s.duration_minutes, s.priority, s.category,
         q.status = 'open' AS is_open
   FROM services s
   JOIN queues q ON q.service_id = s.id
@@ -15,6 +15,7 @@ const SELECT_SERVICE = `
     description: row.description,
     durationMinutes: row.duration_minutes,
     priority: row.priority,
+    category: row.category,
     isOpen: row.is_open,
   });
 
@@ -58,10 +59,10 @@ const createService = async (body) => {
     return await withTransaction(async (client) => {
       await assertNameIsFree(client, values.name);
       const { rows } = await client.query(
-        `INSERT INTO services (name, description, duration_minutes, priority)
-        VALUES ($1, $2, $3, $4)
-        RETURNING id, name, description, duration_minutes, priority`,
-        [values.name, values.description, values.durationMinutes, values.priority]
+        `INSERT INTO services (name, description, duration_minutes, priority, category)
+        VALUES ($1, $2, $3, $4, $5)
+        RETURNING id, name, description, duration_minutes, priority, category`,
+        [values.name, values.description, values.durationMinutes, values.priority, values.category]
       );
       await client.query('INSERT INTO queues (service_id, status) VALUES ($1, $2)', [
         rows[0].id,
@@ -81,9 +82,9 @@ const updateService = async (id, body) => {
     return await withTransaction(async (client) => {
       await assertNameIsFree(client, values.name, existing.id);
       await client.query(
-        `UPDATE services SET name =$1, description = $2, duration_minutes = $3, priority =$4
-        WHERE id = $5`,
-        [values.name, values.description, values.durationMinutes, values.priority, existing.id]
+        `UPDATE services SET name =$1, description = $2, duration_minutes = $3, priority =$4, category = $5
+        WHERE id = $6`,
+        [values.name, values.description, values.durationMinutes, values.priority, values.category, existing.id]
       );
       await client.query('UPDATE queues SET status = $1 WHERE service_id = $2', [
         values.isOpen ? 'open' : 'closed',
