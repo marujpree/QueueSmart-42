@@ -10,6 +10,7 @@ import Profile from './pages/Profile';
 import AdminDashboard from './pages/AdminDashboard';
 import ServiceManagement from './pages/ServiceManagement';
 import QueueManagement from './pages/QueueManagement';
+import Reports from './pages/Reports';
 
 export default function App() {
   return (
@@ -31,6 +32,7 @@ export default function App() {
           <Route path="/admin" element={<RequireRole role="admin"><AdminDashboard /></RequireRole>} />
           <Route path="/admin/services" element={<RequireRole role="admin"><ServiceManagement /></RequireRole>} />
           <Route path="/admin/queues" element={<RequireRole role="admin"><QueueManagement /></RequireRole>} />
+          <Route path="/admin/reports" element={<RequireRole role="admin"><Reports /></RequireRole>} />
 
           <Route path="*" element={<Navigate to="/login" replace />} />
         </Routes>
