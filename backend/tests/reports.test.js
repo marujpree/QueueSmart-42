@@ -4,6 +4,7 @@ const { query, resetTestDb } = require("../src/db/db");
 const { parseFilters } = require("../src/modules/reports/reportValidation");
 const { getParticipationReport, getServiceReport, getStatsReport } = require("../src/modules/reports/reportService");
 const { joinQueue, leaveQueue, serveNext } = require("../src/modules/queues/queueService");
+const { toCsv } = require("../src/utils/csv");
 const { addUser, catchError } = require("./helpers");
 
 beforeEach(async () => {
@@ -447,5 +448,150 @@ describe("GET /api/reports/participation", () => {
     const res = await request(app).get(`${url}?serviceId=999`).set("x-user-id", "1");
     expect(res.status).toBe(404);
     expect(res.body).toEqual({ error: "Service not found.", fields: { serviceId: "No service has that id." } });
+  });
+});
+
+describe("toCsv", () => {
+  const columns = [{ key: "a", header: "A" }, { key: "b", header: "B" }];
+  // the line after the header
+  const line = (value) => toCsv([{ key: "v", header: "V" }], [{ v: value }]).slice("V\r\n".length);
+
+  test("header line first, rows in column order, joined with CRLF", () => {
+    expect(toCsv(columns, [{ b: 2, a: 1 }, { a: "x", b: "y" }])).toBe("A,B\r\n1,2\r\nx,y");
+  });
+
+  test("no rows gives just the header", () => {
+    expect(toCsv(columns, [])).toBe("A,B");
+  });
+
+  test("headers are escaped too", () => {
+    expect(toCsv([{ key: "a", header: "Wait, min" }], [])).toBe("\"Wait, min\"");
+  });
+
+  test("a comma wraps the value in quotes", () => {
+    expect(line("Khan, Muneeb")).toBe("\"Khan, Muneeb\"");
+  });
+
+  test("quotes are doubled and wrapped", () => {
+    expect(line("the \"best\" queue")).toBe("\"the \"\"best\"\" queue\"");
+  });
+
+  test.each([["line\nbreak"], ["carriage\rreturn"], ["both\r\nkinds"]])("%p is wrapped in quotes", (value) => {
+    expect(line(value)).toBe(`"${value}"`);
+  });
+
+  test("null and undefined become empty", () => {
+    expect(toCsv(columns, [{ a: null }])).toBe("A,B\r\n,");
+  });
+
+  test("dates become ISO strings", () => {
+    expect(line(new Date("2026-03-15T12:30:00Z"))).toBe("2026-03-15T12:30:00.000Z");
+  });
+
+  test.each([[0, "0"], [42, "42"], [93.8, "93.8"], [-5, "-5"]])("number %p stays a number", (value, expected) => {
+    expect(line(value)).toBe(expected);
+  });
+
+  test("booleans become text", () => {
+    expect(line(false)).toBe("false");
+  });
+
+  test.each(["=SUM(A1:A9)", "+1", "-1", "@cmd", "\tx"])("text starting with a formula character %p gets a leading quote", (value) => {
+    expect(line(value)).toBe(`'${value}`);
+  });
+
+  test("a formula that also needs quoting gets both", () => {
+    expect(line("=HYPERLINK(\"x\",\"y\")")).toBe("\"'=HYPERLINK(\"\"x\"\",\"\"y\"\")\"");
+    expect(line("\rx")).toBe("\"'\rx\"");
+  });
+
+  test("text with a formula character later on is left alone", () => {
+    expect(line("a=b")).toBe("a=b");
+  });
+});
+
+describe("CSV downloads", () => {
+  const bom = "﻿";
+  const getCsv = (path) => request(app).get(path).set("x-user-id", "1");
+  const linesOf = (res) => res.text.slice(1).split("\r\n");
+  const today = () => new Date().toISOString().slice(0, 10);
+
+  test.each(["participation", "services", "stats"])("%s.csv sends a utf-8 csv attachment with a BOM", async (name) => {
+    const before = today();
+    const res = await getCsv(`/api/reports/${name}.csv`);
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toBe("text/csv; charset=utf-8");
+    expect([before, today()].map((day) => `attachment; filename="queuesmart-${name}-${day}.csv"`))
+      .toContain(res.headers["content-disposition"]);
+    expect(res.text.startsWith(bom)).toBe(true);
+  });
+
+  test("participation.csv has friendly headers and one line per row", async () => {
+    const lines = linesOf(await getCsv("/api/reports/participation.csv"));
+    expect(lines[0]).toBe("Full name,Email,User ID,Service,Outcome,Date (UTC)");
+    expect(lines).toHaveLength(4);
+    expect(lines[1]).toMatch(/^Demo Student,demo\.student@example\.com,6,Registrar,Left queue,\d{4}-\d{2}-\d{2}T/);
+  });
+
+  test("services.csv has friendly headers and one line per service", async () => {
+    const lines = linesOf(await getCsv("/api/reports/services.csv"));
+    expect(lines[0]).toBe("Service,Description,Duration (min),Priority,Queue status,Waiting now,Joined,Served,Canceled");
+    expect(lines).toHaveLength(5);
+    expect(lines[2]).toBe("Financial Aid,\"Help with FAFSA, scholarships, grants and checking your aid status.\",10,high,open,2,5,3,0");
+  });
+
+  test("stats.csv ends with an All services totals row", async () => {
+    await pinSeedServeTimes();
+    const lines = linesOf(await getCsv("/api/reports/stats.csv"));
+    expect(lines).toEqual([
+      "Service,Joined,Served,Canceled,Avg wait (min)",
+      "Academic Advising,3,2,0,87.5",
+      "Financial Aid,5,3,0,95",
+      "ID Card Services,2,2,0,60",
+      "Registrar,5,4,0,93.8",
+      "All services,15,11,0,86.8",
+    ]);
+  });
+
+  test("a null average is an empty cell", async () => {
+    const lines = linesOf(await getCsv("/api/reports/stats.csv?from=2000-01-01&to=2000-01-02&serviceId=3"));
+    expect(lines).toEqual(["Service,Joined,Served,Canceled,Avg wait (min)", "ID Card Services,0,0,0,", "All services,0,0,0,"]);
+  });
+
+  test("filters apply to the CSV", async () => {
+    await addDatedRows();
+    expect(linesOf(await getCsv("/api/reports/participation.csv?serviceId=2&from=2020-03-10&to=2020-03-15"))).toHaveLength(3);
+    expect(linesOf(await getCsv("/api/reports/services.csv?serviceId=4"))).toHaveLength(2);
+    expect(linesOf(await getCsv("/api/reports/participation.csv?from=2000-01-01&to=2000-01-01"))).toEqual(["Full name,Email,User ID,Service,Outcome,Date (UTC)"]);
+  });
+
+  test("user typed names cannot start a formula", async () => {
+    await addUser(7);
+    await query("UPDATE user_profiles SET full_name = '=HYPERLINK(\"http://x\")' WHERE user_id = 7");
+    await addHistoryAt(7, 1, "Academic Advising", "Served", "2020-01-01T10:00:00Z");
+    const lines = linesOf(await getCsv("/api/reports/participation.csv?serviceId=1&to=2020-01-01"));
+    expect(lines[1]).toBe("\"'=HYPERLINK(\"\"http://x\"\")\",test7@example.com,7,Academic Advising,Served,2020-01-01T10:00:00.000Z");
+  });
+
+  describe.each(["participation", "services", "stats"])("%s.csv errors", (name) => {
+    const url = `/api/reports/${name}.csv`;
+
+    test("401 without a user", async () => {
+      await request(app).get(url).expect(401);
+    });
+
+    test("403 for a normal user", async () => {
+      await request(app).get(url).set("x-user-id", "6").expect(403);
+    });
+
+    test("400 JSON for bad filters", async () => {
+      const res = await getCsv(`${url}?to=2026-02-30`);
+      expect(res.status).toBe(400);
+      expect(res.body.fields).toEqual({ to: "Use a real date in YYYY-MM-DD format." });
+    });
+
+    test("404 for an unknown service", async () => {
+      await getCsv(`${url}?serviceId=999`).expect(404);
+    });
   });
 });
