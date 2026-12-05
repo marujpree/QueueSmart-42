@@ -1,6 +1,6 @@
 const db = require("../../db/db");
 const { badRequest, notFound, conflict } = require("../../utils/httpError");
-const { estimateWait } = require("../waitTime/waitTimeService");
+const { estimateWait, getTypicalDuration } = require("../waitTime/waitTimeService");
 const { addHistory } = require("../history/historyService");
 const { notifyJoined } = require("../notifications/notificationService");
 const { reasons } = require("./priorityRules");
@@ -30,13 +30,18 @@ const toEntry = (row) => ({
   position: row.position,
 });
 
-const describe = (row) => ({
-  entry: toEntry(row),
-  serviceName: row.service_name,
-  position: row.position,
-  waitMinutes: estimateWait(row.position, row.duration_minutes),
-  status: getStatus(row.position),
+const describeWithDuration = (entry, serviceName, minutes) => ({
+  entry,
+  serviceName,
+  position: entry.position,
+  waitMinutes: estimateWait(entry.position, minutes),
+  status: getStatus(entry.position),
 });
+
+const describeRow = async (run, row) => {
+  const minutes = await getTypicalDuration(run, row.queue_id, row.duration_minutes);
+  return describeWithDuration(toEntry(row), row.service_name, minutes);
+};
 
 const toHttpError = (err) => {
   if (err.code === "23505") return conflict("You're already in a queue.");
@@ -73,19 +78,14 @@ const getQueue = async (serviceId) => {
 };
 
 const describeEntry = async (entry) => {
-  const { rows } = await db.query("SELECT name, duration_minutes FROM services WHERE id = $1", [entry.serviceId]);
-  return {
-    entry,
-    serviceName: rows[0].name,
-    position: entry.position,
-    waitMinutes: estimateWait(entry.position, rows[0].duration_minutes),
-    status: getStatus(entry.position),
-  };
+  const queue = await findQueue(db.query, entry.serviceId);
+  const minutes = await getTypicalDuration(db.query, queue.id, queue.duration_minutes);
+  return describeWithDuration(entry, queue.name, minutes);
 };
 
 const getMyEntry = async (userId) => {
   const row = await findWaitingRow(db.query, userId);
-  return row ? describe(row) : null;
+  return row ? describeRow(db.query, row) : null;
 };
 
 const isPositiveInteger = (value) =>
@@ -115,9 +115,9 @@ const joinQueue = async (userId, { serviceId, priority, reason } = {}) => {
     throw badRequest("Couldn't join the queue.", fields);
   }
 
-  let row;
+  let result;
   try {
-    row = await db.withTransaction(async (client) => {
+    result = await db.withTransaction(async (client) => {
       const run = (text, params) => client.query(text, params);
 
       // locking queue row makes joins and leaves on one queue take turns
@@ -142,15 +142,16 @@ const joinQueue = async (userId, { serviceId, priority, reason } = {}) => {
         "INSERT INTO queue_entries (queue_id, user_id, position, priority, reason) VALUES ($1, $2, $3, $4, $5) RETURNING id",
         [queue.id, userId, position, chosenPriority, chosenReason]
       );
-      return (await run(`${entrySelect} WHERE e.id = $1`, [id])).rows[0];
+      const { rows } = await run(`${entrySelect} WHERE e.id = $1`, [id]);
+      return describeRow(run, rows[0]);
     });
   } catch (err) {
     throw toHttpError(err);
   }
 
-  const result = describe(row);
-  await addHistory({ userId, serviceId: row.service_id, serviceName: row.service_name, outcome: "Waiting", entryId: row.id });
-  await notifyJoined(userId, row.service_name, result.position, result.waitMinutes);
+  const { entry, serviceName } = result;
+  await addHistory({ userId, serviceId: entry.serviceId, serviceName, outcome: "Waiting", entryId: entry.id });
+  await notifyJoined(userId, serviceName, result.position, result.waitMinutes);
   return result;
 };
 
@@ -186,17 +187,18 @@ const getQueueSummary = async (serviceId) => {
     "SELECT COUNT(*)::int AS waiting FROM queue_entries WHERE queue_id = $1 AND status = 'waiting'",
     [queue.id]
   );
+  const minutes = await getTypicalDuration(db.query, queue.id, queue.duration_minutes);
   return {
     serviceId: queue.service_id,
     waiting,
-    estimatedWaitMinutes: estimateWait(waiting + 1, queue.duration_minutes),
+    estimatedWaitMinutes: estimateWait(waiting + 1, minutes),
   };
 };
 
 module.exports = {
   priorities, getQueue, getStatus, describeEntry, getMyEntry, joinQueue, leaveQueue, getQueueSummary,
   // shared with adminQueueService
-  entrySelect, toEntry, toId, findQueue,
+  entrySelect, toEntry, toId, findQueue, describeWithDuration,
 };
 
 for (const name of ["getQueueDetails", "serveNext", "removeEntry", "setPriority", "moveEntry"]) {
