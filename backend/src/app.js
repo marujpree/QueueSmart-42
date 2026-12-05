@@ -6,7 +6,8 @@ const routes = require("./routes");
 
 const app = express();
 
-app.use(cors({ origin: "http://localhost:5173" }));
+// exposedHeaders lets the browser read the CSV download filename off the response
+app.use(cors({ origin: "http://localhost:5173", exposedHeaders: ["Content-Disposition"] }));
 app.use(express.json());
 app.use(currentUser);
 

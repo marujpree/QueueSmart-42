@@ -25,6 +25,7 @@ export default function AdminShell({ eyebrow = 'Administration', title, subtitle
              <NavLink to="/admin" end>Overview</NavLink>
              <NavLink to="/admin/services">Service Management</NavLink>
              <NavLink to="/admin/queues">Queue Management</NavLink>
+             <NavLink to="/admin/reports">Reports</NavLink>
            </nav>
            <div className="qs-hero">
              <p className="qs-eyebrow">{eyebrow}</p>
